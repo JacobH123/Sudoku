@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sudoku">
+<title>Sudoku</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+:root { --bg:#fff; --fg:#111; --line:#bbb; --bold:#222; --peer:#eef2f7; --same:#cfdcf0; --sel:#a9c4ee; --user:#1c55c0; --bad:#c62828; --btn:#eef0f3; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#121316; --fg:#eee; --line:#444; --bold:#aaa; --peer:#1e2229; --same:#2b3a55; --sel:#365486; --user:#8ab4ff; --bad:#ff7b72; --btn:#252830; }
+}
+* { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+body { background:var(--bg); color:var(--fg); font:16px -apple-system, system-ui, sans-serif;
+  padding:calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px);
+  user-select:none; -webkit-user-select:none; }
+main { max-width:min(440px, 100%); margin:0 auto; }
+button, select { font:inherit; color:var(--fg); background:var(--btn); border:0; border-radius:8px; padding:10px; touch-action:manipulation; }
+.row { display:flex; gap:8px; align-items:center; margin:10px 0; }
+.row > * { flex:1; text-align:center; }
+#board { display:grid; grid-template-columns:repeat(9,1fr); grid-template-rows:repeat(9,1fr); aspect-ratio:1; border:2px solid var(--bold); }
+.cell { background:var(--bg); border-radius:0; padding:0; min-width:0; min-height:0; overflow:hidden;
+  border-right:1px solid var(--line); border-bottom:1px solid var(--line);
+  font-size:min(6.5vw, 28px); color:var(--user); display:flex; align-items:center; justify-content:center; }
+.cell:nth-child(9n+3), .cell:nth-child(9n+6) { border-right:2px solid var(--bold); }
+.cell:nth-child(9n) { border-right:0; }
+.cell:nth-child(n+19):nth-child(-n+27), .cell:nth-child(n+46):nth-child(-n+54) { border-bottom:2px solid var(--bold); }
+.cell:nth-child(n+73) { border-bottom:0; }
+.given { color:var(--fg); font-weight:600; }
+.peer { background:var(--peer); }
+.same { background:var(--same); }
+.sel { background:var(--sel); }
+.bad { color:var(--bad); }
+.notes { display:grid; grid-template-columns:repeat(3,1fr); width:100%; height:100%; font-size:min(2.6vw, 11px); color:var(--fg); }
+.notes span { display:flex; align-items:center; justify-content:center; }
+#pad { gap:4px; }
+#pad button { font-size:26px; padding:10px 0; color:var(--user); }
+#pad button.done { opacity:.25; }
+.on { background:var(--sel); }
+#msg { text-align:center; min-height:1.5em; font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row">
+    <select id="level" aria-label="Difficulty"><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>
+    <span id="time">0:00</span>
+    <button id="new">New game</button>
+  </div>
+  <div id="board"></div>
+  <div class="row" id="pad"></div>
+  <div class="row">
+    <button id="undo">Undo</button>
+    <button id="erase">Erase</button>
+    <button id="notes">Notes</button>
+    <button id="check">Check</button>
+  </div>
+  <p id="msg" role="status"></p>
+</main>
+<script src="logic.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'sudoku-v1';
+let s, sel = -1, noteMode = false, checking = false;
+
+const cells = Array.from({ length: 81 }, (_, i) => {
+  const b = document.createElement('button');
+  b.className = 'cell';
+  b.onclick = () => { sel = i; draw(); };
+  $('board').appendChild(b);
+  return b;
+});
+const pad = Array.from({ length: 9 }, (_, i) => {
+  const b = document.createElement('button');
+  b.textContent = i + 1;
+  b.onclick = () => enter(i + 1);
+  $('pad').appendChild(b);
+  return b;
+});
+
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
+const won = () => s.grid.every((v, i) => v === s.solution[i]);
+
+function newGame() {
+  $('msg').textContent = 'Making a puzzle…';
+  setTimeout(() => {
+    const level = $('level').value;
+    const { puzzle, solution } = generate(level);
+    s = { level, puzzle, solution, grid: puzzle.slice(), notes: puzzle.map(() => []), history: [], seconds: 0 };
+    sel = -1; checking = false;
+    save(); draw();
+  }, 30);
+}
+function enter(n) {
+  if (sel < 0 || s.puzzle[sel] || won()) return;
+  if (noteMode && n && s.grid[sel]) return;
+  const before = { sel, grid: s.grid.slice(), notes: s.notes.map(a => a.slice()) };
+  if (noteMode && n) {
+    const a = s.notes[sel];
+    s.notes[sel] = a.includes(n) ? a.filter(x => x !== n) : [...a, n];
+  } else {
+    s.grid[sel] = s.grid[sel] === n ? 0 : n;
+    s.notes[sel] = [];
+    if (s.grid[sel]) for (const p of PEERS[sel]) s.notes[p] = s.notes[p].filter(x => x !== n);
+  }
+  s.history.push(before);
+  if (s.history.length > 200) s.history.shift();
+  checking = false;
+  save(); draw();
+}
+function undo() {
+  if (won()) return;
+  const h = s.history.pop();
+  if (!h) return;
+  s.grid = h.grid; s.notes = h.notes; sel = h.sel;
+  save(); draw();
+}
+function draw() {
+  const value = sel >= 0 ? s.grid[sel] : 0;
+  cells.forEach((c, i) => {
+    const v = s.grid[i];
+    c.className = 'cell';
+    if (s.puzzle[i]) c.classList.add('given');
+    if (i === sel) c.classList.add('sel');
+    else if (value && v === value) c.classList.add('same');
+    else if (sel >= 0 && PEERS[sel].includes(i)) c.classList.add('peer');
+    // Red for a repeated number, or a wrong one after pressing Check.
+    if (v && !s.puzzle[i] && (PEERS[i].some(p => s.grid[p] === v) || (checking && v !== s.solution[i]))) c.classList.add('bad');
+    if (v) c.textContent = v;
+    else if (s.notes[i].length) {
+      c.innerHTML = '<span class="notes">' + [1,2,3,4,5,6,7,8,9].map(n => '<span>' + (s.notes[i].includes(n) ? n : '') + '</span>').join('') + '</span>';
+    } else c.textContent = '';
+  });
+  pad.forEach((b, i) => b.classList.toggle('done', s.grid.filter(v => v === i + 1).length >= 9));
+  $('notes').classList.toggle('on', noteMode);
+  $('msg').textContent = won() ? 'Solved! 🎉' : '';
+  clock();
+}
+const clock = () => $('time').textContent = Math.floor(s.seconds / 60) + ':' + String(s.seconds % 60).padStart(2, '0');
+
+$('new').onclick = () => { if (!s || won() || !s.history.length || confirm('Start a new game? This one will be lost.')) newGame(); };
+$('undo').onclick = undo;
+$('erase').onclick = () => { if (sel >= 0 && (s.grid[sel] || s.notes[sel].length)) { const m = noteMode; noteMode = false; enter(0); noteMode = m; draw(); } };
+$('notes').onclick = () => { noteMode = !noteMode; draw(); };
+$('check').onclick = () => { checking = true; draw(); if (!won()) $('msg').textContent = s.grid.some((v, i) => v && v !== s.solution[i]) ? 'Wrong numbers are shown in red' : 'No mistakes so far'; };
+document.addEventListener('keydown', e => { if (e.key >= '1' && e.key <= '9') enter(+e.key); else if (e.key === 'Backspace') $('erase').click(); });
+setInterval(() => { if (s && !document.hidden && !won()) { s.seconds++; clock(); save(); } }, 1000);
+
+s = load();
+if (s) { $('level').value = s.level; draw(); } else newGame();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
